@@ -8,9 +8,18 @@ from typing import cast
 from unittest.mock import Mock, patch, sentinel
 
 from hamcrest import assert_that, equal_to, has_item, is_
+from twisted.internet import defer
+from twisted.trial.unittest import SynchronousTestCase
 
-from wazo_provd.app import ApplicationConfigureService, ProvisioningApplication
+from wazo_provd.app import (
+    ApplicationConfigureService,
+    InvalidIdError,
+    NonDeletableError,
+    ProvisioningApplication,
+)
 from wazo_provd.devices.schemas import RawConfigDict
+from wazo_provd.persist.common import InvalidIdError as PersistInvalidIdError
+from wazo_provd.persist.common import NonDeletableError as PersistNonDeletableError
 from wazo_provd.services import InvalidParameterError
 
 
@@ -177,3 +186,41 @@ class TestDevConfigure(unittest.TestCase):
         assert not self._configure({'id': 'd1'})
 
         self.plugin.configure.assert_not_called()
+
+
+class TestCfgDelete(SynchronousTestCase):
+    def setUp(self) -> None:
+        self.app = Mock()
+
+    def _delete(self, config_id):
+        # Skip the write lock: call the inlineCallbacks function directly
+        cfg_delete = ProvisioningApplication.cfg_delete.__wrapped__  # type: ignore[attr-defined]
+        return cfg_delete(self.app, config_id)
+
+    def _assert_fails_without_error_log(self, persist_error, app_error):
+        self.app._cfg_collection.delete.return_value = defer.fail(persist_error)
+
+        with patch('wazo_provd.app.logger') as logger:
+            d = self._delete('autoprov1234')
+
+        self.failureResultOf(d, app_error)
+        logger.error.assert_not_called()
+
+    def test_unknown_config_is_not_logged_as_an_error(self):
+        self._assert_fails_without_error_log(
+            PersistInvalidIdError('autoprov1234'), InvalidIdError
+        )
+
+    def test_non_deletable_config_is_not_logged_as_an_error(self):
+        self._assert_fails_without_error_log(
+            PersistNonDeletableError('autoprov1234'), NonDeletableError
+        )
+
+    def test_unexpected_error_is_logged_as_an_error(self):
+        self.app._cfg_collection.delete.return_value = defer.fail(RuntimeError())
+
+        with patch('wazo_provd.app.logger') as logger:
+            d = self._delete('autoprov1234')
+
+        self.failureResultOf(d, RuntimeError)
+        logger.error.assert_called_once()

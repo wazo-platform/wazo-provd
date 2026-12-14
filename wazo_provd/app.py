@@ -846,6 +846,10 @@ class ProvisioningApplication:
                             # update device if it has changed
                             if device['configured'] != configured:
                                 yield self._dev_collection.update(device)
+        except (InvalidIdError, NonDeletableError) as e:
+            # Client errors (404/403), e.g. a transient config already deleted
+            logger.info('Not deleting config %s: %s', config_id, e.__class__.__name__)
+            raise
         except Exception:
             logger.error('Error while deleting config', exc_info=True)
             raise
